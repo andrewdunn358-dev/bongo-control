@@ -291,6 +291,32 @@ GOOGLE_TTS_VOICES = {"male": "en-GB-Neural2-B", "female": "en-GB-Neural2-F"}
 # wake words, which need a console + training step).
 DEFAULT_WAKE_WORD = "computer"
 
+# Given only the wake phrase and [unk], Vosk has nothing else to call
+# "hey <anything>", so it calls it "hey bongo". These give ordinary speech
+# somewhere else to land. Real sound-alikes ("bingo") are left out on
+# purpose: a slightly misheard wake phrase should still work.
+WAKE_DECOYS = [
+    "hey", "hey there", "hey man", "hey mate", "hey you", "hello", "okay",
+    "the", "and", "on", "go", "going", "what", "yeah", "no",
+]
+# shortcut: 0.8 is a starting point, not measured in the van; tune it from
+# the confidences logged by _listen_loop() for real and false wakes.
+WAKE_MIN_CONFIDENCE = 0.8
+
+
+def wake_confidence(result: dict, wake_word: str) -> float | None:
+    """Confidence of the wake phrase's weakest word, or None if the phrase
+    wasn't heard. Whole words only: "they bongo" is not "hey bongo"."""
+    target = wake_word.split()
+    words = result.get("result") or []
+    scores = [
+        min(float(w.get("conf", 0.0)) for w in words[i : i + len(target)])
+        for i in range(len(words) - len(target) + 1)
+        if target and [w.get("word") for w in words[i : i + len(target)]] == target
+    ]
+    return max(scores, default=None)
+
+
 DEFAULT_MIC_DEVICE = "default"  # ALSA device string, e.g. "hw:2,0" - see Settings
 DEFAULT_PLAYBACK_DEVICE = "default"  # e.g. "hw:1,0" for the Pi's own jack, or the USB DAC once fitted
 
@@ -2083,7 +2109,8 @@ class VoiceControlService:
             # forces every utterance toward the closest listed phrase even
             # when nothing close was actually said, which would make
             # ordinary conversation nearby false-trigger constantly.
-            recognizer = vosk.KaldiRecognizer(model, native_rate, json.dumps([wake_word, "[unk]"]))
+            recognizer = vosk.KaldiRecognizer(model, native_rate, json.dumps([wake_word, *wake_word.split(), *WAKE_DECOYS, "[unk]"]))
+            recognizer.SetWords(True)  # per-word confidence, see wake_confidence()
             logger.info("Voice control: wake word engine ready (%r)", wake_word)
 
             audio_q: "queue.Queue[bytes]" = queue.Queue()
@@ -2194,12 +2221,14 @@ class VoiceControlService:
                 got_final = recognizer.AcceptWaveform(chunk_bytes)
                 if got_final:
                     result = json.loads(recognizer.Result())
-                    heard = str(result.get("text", "")).strip()
-                    if wake_word and wake_word in heard:
+                    confidence = wake_confidence(result, wake_word)
+                    if confidence is not None and confidence < WAKE_MIN_CONFIDENCE:
+                        logger.info("Voice control: ignored a possible wake word (confidence %.2f, needs %.2f)", confidence, WAKE_MIN_CONFIDENCE)
+                    elif confidence is not None:
                         backlog = audio_q.qsize()
                         logger.info(
-                            "Voice control: wake word detected (%d chunks (~%.1fs) were queued behind it - that gap is real processing lag, not the reply pipeline)",
-                            backlog, backlog * 0.5,
+                            "Voice control: wake word detected, confidence %.2f (%d chunks (~%.1fs) were queued behind it - that gap is real processing lag, not the reply pipeline)",
+                            confidence, backlog, backlog * 0.5,
                         )
                         while not audio_q.empty():
                             try:
