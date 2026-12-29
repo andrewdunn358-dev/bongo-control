@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from app.services.voice_control_service import wake_confidence  # noqa: E402
+from app.services.voice_control_service import is_clear_command, wake_confidence  # noqa: E402
 
 
 def heard(*words):
@@ -28,4 +28,9 @@ for words in ([("they", 1.0), ("bongo", 1.0)], [("the", 1.0), ("bongo", 1.0)], [
     assert wake_confidence(heard(*words), HEY_BONGO) is None
 assert wake_confidence({"text": ""}, HEY_BONGO) is None
 assert wake_confidence(heard(("computer", 0.85)), "computer") == 0.85
+# Relay commands: background speech must not pass as a command
+assert is_clear_command(heard(("lights", 0.95), ("off", 1.0)))
+assert not is_clear_command(heard(("lights", 0.95), ("off", 0.5)))
+assert not is_clear_command(heard(("[unk]", 1.0), ("lights", 1.0), ("off", 1.0)))
+assert not is_clear_command({"text": "lights off"})
 print("wake word: all passed")

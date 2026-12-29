@@ -317,6 +317,14 @@ def wake_confidence(result: dict, wake_word: str) -> float | None:
     return max(scores, default=None)
 
 
+def is_clear_command(result: dict) -> bool:
+    """True if every word was recognised, and recognised confidently."""
+    words = result.get("result") or []
+    return bool(words) and all(
+        w.get("word") != "[unk]" and float(w.get("conf", 0.0)) >= WAKE_MIN_CONFIDENCE for w in words
+    )
+
+
 DEFAULT_MIC_DEVICE = "default"  # ALSA device string, e.g. "hw:2,0" - see Settings
 DEFAULT_PLAYBACK_DEVICE = "default"  # e.g. "hw:1,0" for the Pi's own jack, or the USB DAC once fitted
 
@@ -2011,10 +2019,16 @@ class VoiceControlService:
 
             grammar = json.dumps([*self._relay_command_grammar_words(), "[unk]"])
             recognizer = vosk.KaldiRecognizer(model, sample_rate, grammar)
+            recognizer.SetWords(True)
             recognizer.AcceptWaveform(frames)
             result = json.loads(recognizer.FinalResult())
             text = str(result.get("text", "")).strip()
             if not text or text == "[unk]":
+                return None
+            # This tiny vocabulary turns a TV or radio into "lights off", so
+            # only act on a clean, sure hearing; Groq transcribes the rest.
+            if not is_clear_command(result):
+                logger.info("Voice control: offline (Vosk) unsure about %r, leaving it to Groq", text)
                 return None
             logger.info("Voice control: offline (Vosk) heard %r", text)
             return self._match_relay_command(text)
